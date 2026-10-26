@@ -133,8 +133,17 @@ class Wernicke(threading.Thread):
                     log.conversation_flow.info("USER_SPEECH_START: User began speaking - blocking Christine's speech")
 
                     # Any detected speech activity should gently raise wakefulness,
-                    # even if perceptions are currently blocked or sleeping.
-                    if STATE.speech_activity_wakefulness_boost > 0.0:
+                    # even if perceptions are currently blocked.
+                    #
+                    # Do NOT bump while sleeping. The VAD fires on ambient noise
+                    # (HVAC, room tone) and even her own breathing sounds, and each
+                    # bump nudges wakefulness back toward the wake threshold — which
+                    # causes the wake/sleep oscillation all night. Since new_perception
+                    # blocks everything while asleep, this bump was the ONLY wake path,
+                    # so gating it means she sleeps through quiet noise instead of
+                    # surfacing every few minutes. She can still be woken by the gyro
+                    # (being jostled), a light change, or an explicit web/Dora message.
+                    if STATE.speech_activity_wakefulness_boost > 0.0 and not STATE.is_sleeping:
                         sleep.wake_up(STATE.speech_activity_wakefulness_boost)
 
                     if STATE.shush_fucking is False:
