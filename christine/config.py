@@ -333,8 +333,8 @@ class Config:
                 errors.append("CHRISTINE_DORA_HOOK_SECRET is required when dora channel is enabled")
         
         # Validate VAD setting
-        if self.wernicke_vad not in ['pvcobra', 'webrtcvad']:
-            errors.append(f"CHRISTINE_WERNICKE_VAD must be 'pvcobra' or 'webrtcvad', got '{self.wernicke_vad}'")
+        if self.wernicke_vad not in ['pvcobra', 'webrtcvad', 'silero']:
+            errors.append(f"CHRISTINE_WERNICKE_VAD must be 'pvcobra', 'webrtcvad' or 'silero', got '{self.wernicke_vad}'")
         
         # Validate timeout values
         if self.wernicke_timeout <= 0:

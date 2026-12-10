@@ -215,6 +215,10 @@ class Status(threading.Thread):
         self.wernicke_webrtc_trigger_prob = 0.45
         self.wernicke_webrtc_prob_window = 32.0
         self.wernicke_webrtc_post_silence_blocks = 60
+        self.wernicke_silero_threshold = 0.35
+        self.wernicke_silero_start_blocks = 3
+        self.wernicke_silero_post_silence_blocks = 60
+        self.wernicke_silero_input_gain = 4.0
         self.wernicke_pause_blocks_on_queue_full = 10
         # Post-collection STT gate: minimum voice-positive blocks in a complete
         # utterance before it's worth an STT call. Tuned automatically by
@@ -624,6 +628,30 @@ class Status(threading.Thread):
                 'type': 'i', 'min': 5, 'max': 300, 'default': 60,
                 'desc': 'WebRTC post-silence blocks',
                 'help': 'How many consecutive below-threshold blocks are allowed before ending an utterance (WebRTC mode).'
+            },
+            'wernicke_silero_threshold': {
+                'group': 'Wernicke STT Tuning', 'group_icon': '🎙️',
+                'type': 'f', 'min': 0.1, 'max': 0.9, 'default': 0.35,
+                'desc': 'Silero speech threshold',
+                'help': 'Per-block speech probability a block must reach to count as voice (Silero VAD mode). While an utterance is open a block only needs this minus 0.15 to keep it open. Lower catches quieter speech, higher rejects more noise.'
+            },
+            'wernicke_silero_start_blocks': {
+                'group': 'Wernicke STT Tuning', 'group_icon': '🎙️',
+                'type': 'i', 'min': 1, 'max': 6, 'default': 3,
+                'desc': 'Silero onset blocks',
+                'help': 'How many voiced blocks (0.032s each) out of the last 6 are needed to start an utterance (Silero VAD mode). This is also when she is told you started speaking.'
+            },
+            'wernicke_silero_post_silence_blocks': {
+                'group': 'Wernicke STT Tuning', 'group_icon': '🎙️',
+                'type': 'i', 'min': 5, 'max': 300, 'default': 60,
+                'desc': 'Silero post-silence blocks',
+                'help': 'How many consecutive below-threshold blocks are allowed before ending an utterance (Silero VAD mode).'
+            },
+            'wernicke_silero_input_gain': {
+                'group': 'Wernicke STT Tuning', 'group_icon': '🎙️',
+                'type': 'f', 'min': 1.0, 'max': 32.0, 'default': 4.0,
+                'desc': 'Silero input gain',
+                'help': 'Extra digital gain applied only to the copy of the audio the Silero VAD listens to. Her mics are very quiet and Silero was trained on louder audio. Does not change the audio sent to speech-to-text.'
             },
             'wernicke_pause_blocks_on_queue_full': {
                 'group': 'Wernicke STT Tuning', 'group_icon': '🎙️',

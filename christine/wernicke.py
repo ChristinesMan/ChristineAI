@@ -45,6 +45,10 @@ class Wernicke(threading.Thread):
         "wernicke_webrtc_trigger_prob",
         "wernicke_webrtc_prob_window",
         "wernicke_webrtc_post_silence_blocks",
+        "wernicke_silero_threshold",
+        "wernicke_silero_start_blocks",
+        "wernicke_silero_post_silence_blocks",
+        "wernicke_silero_input_gain",
         "wernicke_pause_blocks_on_queue_full",
         "wernicke_min_voiced_blocks",
     )
@@ -309,6 +313,7 @@ class Wernicke(threading.Thread):
         sys.stderr = open(f"./logs/subprocess_wernicke_{os.getpid()}.err", "w", buffering=1, encoding="utf-8", errors="ignore")
 
         # imports that only the subprocess needs
+        import audioop
         from collections import deque
         import queue
         import signal
@@ -341,6 +346,10 @@ class Wernicke(threading.Thread):
             "wernicke_webrtc_trigger_prob": STATE.wernicke_webrtc_trigger_prob,
             "wernicke_webrtc_prob_window": STATE.wernicke_webrtc_prob_window,
             "wernicke_webrtc_post_silence_blocks": STATE.wernicke_webrtc_post_silence_blocks,
+            "wernicke_silero_threshold": STATE.wernicke_silero_threshold,
+            "wernicke_silero_start_blocks": STATE.wernicke_silero_start_blocks,
+            "wernicke_silero_post_silence_blocks": STATE.wernicke_silero_post_silence_blocks,
+            "wernicke_silero_input_gain": STATE.wernicke_silero_input_gain,
             "wernicke_pause_blocks_on_queue_full": STATE.wernicke_pause_blocks_on_queue_full,
             "wernicke_min_voiced_blocks": STATE.wernicke_min_voiced_blocks,
         }
@@ -903,11 +912,125 @@ class Wernicke(threading.Thread):
                             else:
                                 post_silence -= 1
 
+        class AudioWithSilero(AudioWithWebRTC):
+            """Handles audio input from the microphone and processes it using Silero VAD.
+
+            Silero (https://github.com/snakers4/silero-vad) is a small neural VAD that
+            returns a real speech probability for every 32 ms block, so unlike the
+            WebRTC collector there is no EMA to build a probability out of binary
+            votes. That makes onset detection fast (a few blocks instead of ~0.6 s)
+            and lets it reject steady noise (TV hiss, white-noise generator) that
+            WebRTC calls speech. read() is inherited: same ear selection and gain.
+            """
+
+            def __init__(self):
+                from christine.silero_vad import SileroVAD
+
+                log.wernicke.debug("Initializing Silero VAD...")
+                self.silero = SileroVAD()
+                self.utterance_voiced_blocks = 0
+
+            def _block_probability(self, block):
+                """Speech probability for one block, with the VAD-only input gain applied.
+
+                Her mics are very quiet (many real utterances have an RMS under 100 of
+                32768) and Silero was trained on much hotter audio, so the VAD sees a
+                digitally boosted copy. The audio that goes on to STT is untouched.
+                """
+                gain = float(runtime_settings["wernicke_silero_input_gain"])
+                if gain != 1.0:
+                    block = audioop.mul(block, 2, gain)
+                return self.silero.process(block)
+
+            def collector(self):
+                """Same contract as the other collectors: yields blocks of each
+                utterance, with a single None marking the end of one."""
+                num_padding_blocks = int(runtime_settings["wernicke_padding_blocks"])
+                ring_buffer = deque(maxlen=num_padding_blocks)
+                voiced_ring = deque(maxlen=num_padding_blocks)
+
+                # Verdicts for the last few blocks while idle, used for onset detection
+                recent_verdicts = deque(maxlen=6)
+
+                triggered = False
+                triggered_blocks = 0
+                post_silence = 0
+
+                while True:
+                    desired_padding_blocks = int(runtime_settings["wernicke_padding_blocks"])
+                    if desired_padding_blocks != ring_buffer.maxlen:
+                        ring_buffer = deque(ring_buffer, maxlen=desired_padding_blocks)
+                        voiced_ring = deque(voiced_ring, maxlen=desired_padding_blocks)
+
+                    block = self.read()
+
+                    try:
+                        prob = self._block_probability(block)
+                    except Exception as ex:
+                        log.wernicke.error("Silero VAD error: %s", ex)
+                        prob = 0.0
+
+                    threshold = float(runtime_settings["wernicke_silero_threshold"])
+                    # Hysteresis: once an utterance is open, a block only needs to
+                    # clear a lower bar to keep it open, so trailing syllables and
+                    # soft word endings don't end it early.
+                    keep_threshold = max(threshold - 0.15, 0.05)
+                    triggered_block_limit = int(runtime_settings["wernicke_triggered_block_limit"])
+
+                    is_speech = prob >= threshold
+
+                    if not triggered:
+                        ring_buffer.append(block)
+                        voiced_ring.append(is_speech)
+                        recent_verdicts.append(is_speech)
+
+                        if sum(recent_verdicts) >= int(runtime_settings["wernicke_silero_start_blocks"]):
+                            hey_honey({"class": "speaking_start"})
+
+                            log.wernicke.debug("triggered (silero prob %.2f)", prob)
+                            triggered_blocks = 1
+                            triggered = True
+                            recent_verdicts.clear()
+
+                            self.utterance_voiced_blocks = sum(1 for voiced in voiced_ring if voiced)
+
+                            for stored_block in ring_buffer:
+                                yield stored_block
+                            ring_buffer.clear()
+                            voiced_ring.clear()
+
+                            post_silence = int(runtime_settings["wernicke_silero_post_silence_blocks"])
+
+                    else:
+                        triggered_blocks += 1
+
+                        if is_speech:
+                            self.utterance_voiced_blocks += 1
+
+                        yield block
+
+                        if prob >= keep_threshold:
+                            post_silence = int(runtime_settings["wernicke_silero_post_silence_blocks"])
+                        else:
+                            if post_silence <= 0 or triggered_blocks > triggered_block_limit:
+                                log.wernicke.debug("untriggered")
+                                triggered = False
+                                yield None
+                                ring_buffer.clear()
+                                voiced_ring.clear()
+                                recent_verdicts.clear()
+                                # Fresh recurrent state for the next utterance
+                                self.silero.reset()
+                            else:
+                                post_silence -= 1
+
         # Start all the VAD detection stuff
         if CONFIG.wernicke_vad == 'pvcobra':
             audio = AudioWithCobraVAD()
         elif CONFIG.wernicke_vad == 'webrtcvad':
             audio = AudioWithWebRTC()
+        elif CONFIG.wernicke_vad == 'silero':
+            audio = AudioWithSilero()
         else:
             log.main.error("Invalid VAD configuration: %s", CONFIG.wernicke_vad)
             return
