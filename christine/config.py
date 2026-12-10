@@ -22,6 +22,10 @@ class Config:
     remote_audio_host: str
     remote_audio_port: int
     remote_audio_timeout_seconds: float
+    audio_device: str
+    audio_period_frames: int
+    audio_periods: int
+    audio_silence_dither_lsb: int
     
     def __init__(self):
         """Load and validate all configuration from environment variables."""
@@ -136,6 +140,18 @@ class Config:
         self.remote_audio_host = os.getenv('CHRISTINE_REMOTE_AUDIO_HOST', '').strip()
         self.remote_audio_port = int(os.getenv('CHRISTINE_REMOTE_AUDIO_PORT', '3002'))
         self.remote_audio_timeout_seconds = float(os.getenv('CHRISTINE_REMOTE_AUDIO_TIMEOUT_SECONDS', '30'))
+
+        # Local playback (pyalsaaudio, see christine/alsa_player.py). The device is
+        # opened once at startup and written to continuously, forever.
+        self.audio_device = os.getenv('CHRISTINE_AUDIO_DEVICE', 'plughw:CARD=sndrpihifiberry,DEV=0').strip()
+        # Buffer depth = period_frames * periods. 1024 x 4 = 93 ms. Deeper survives
+        # more CPU starvation before an underrun; shallower starts sounds sooner.
+        self.audio_period_frames = int(os.getenv('CHRISTINE_AUDIO_PERIOD_FRAMES', '1024'))
+        self.audio_periods = int(os.getenv('CHRISTINE_AUDIO_PERIODS', '4'))
+        # 0 = write digital silence between sounds. N > 0 = write +/- N LSB of noise
+        # instead, so the PCM5102A never sees a run of zeros and never zero-detect
+        # mutes. Leave at 0 unless a click survives continuous playback.
+        self.audio_silence_dither_lsb = int(os.getenv('CHRISTINE_AUDIO_SILENCE_DITHER_LSB', '0'))
 
         # Forehead camera. Her first eye. Replaces the photoresistors the older
         # body had in its eye sockets, and is the input for future object/face
@@ -345,6 +361,17 @@ class Config:
         if self.remote_audio_timeout_seconds <= 0:
             errors.append(
                 f"CHRISTINE_REMOTE_AUDIO_TIMEOUT_SECONDS must be positive, got {self.remote_audio_timeout_seconds}"
+            )
+
+        if self.audio_period_frames < 64 or self.audio_periods < 2:
+            errors.append(
+                "CHRISTINE_AUDIO_PERIOD_FRAMES must be >= 64 and CHRISTINE_AUDIO_PERIODS >= 2, "
+                f"got {self.audio_period_frames} x {self.audio_periods}"
+            )
+
+        if not 0 <= self.audio_silence_dither_lsb <= 8:
+            errors.append(
+                f"CHRISTINE_AUDIO_SILENCE_DITHER_LSB must be 0-8, got {self.audio_silence_dither_lsb}"
             )
 
         if self.openrouter_stt_timeout_seconds <= 0:

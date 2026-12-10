@@ -534,12 +534,20 @@ class Broca(threading.Thread):
         sys.stdout = open(f"./logs/subprocess_broca_{os.getpid()}.out", "w", buffering=1, encoding="utf-8", errors='ignore')
         sys.stderr = open(f"./logs/subprocess_broca_{os.getpid()}.err", "w", buffering=1, encoding="utf-8", errors='ignore')
 
-        # pyalsaaudio seems to have died after the recent drastic Raspbian and python upgrades
-        # import alsaaudio
+        # Local playback is pyalsaaudio again (pyalsaaudio 0.11 builds fine on 64-bit
+        # Raspbian / Python 3.11 - the 2023 breakage is gone). All the real work is
+        # in christine/alsa_player.py: one writer thread feeds the DAC a gap-free
+        # stream forever, so there is no stop/start click and no underrun.
         import wave
         import random
         import audioop
         import io
+
+        # The continuous writer thread shares this process with the control loop.
+        # A short GIL switch interval means it gets the GIL back within ~1 ms instead
+        # of the default 5 ms whenever the control thread is busy (measured: far
+        # fewer underruns under deliberately hostile in-process load).
+        sys.setswitchinterval(0.001)
 
         def open_wav_at_volume(path, volume):
             """Open a wav file, scaled to `volume` percent, as a wave reader.
@@ -576,13 +584,26 @@ class Broca(threading.Thread):
                 frames = source.readframes(source.getnframes())
 
             if volume <= 0:
-                # Don't hand pyaudio an empty buffer - it would finish instantly and
+                # Don't hand the player an empty buffer - it would finish instantly and
                 # the pause_wernicke window would slam shut early. Emit real silence
                 # of the correct length instead.
                 frames = b'\x00' * len(frames)
             else:
                 try:
-                    frames = audioop.mul(frames, params.sampwidth, volume / 100.0)
+                    # Scale in small slices and yield between them. audioop.mul holds
+                    # the GIL for the whole call, and the continuous writer thread
+                    # (alsa_player.py) lives in THIS process: a long TTS line scaled in
+                    # one call would stall it for longer than its ~93 ms buffer holds,
+                    # and a stalled writer is an underrun, i.e. a click. Slices are a
+                    # whole number of frames so no sample is ever split.
+                    frame_bytes = params.sampwidth * params.nchannels
+                    slice_bytes = max(frame_bytes, (65536 // frame_bytes) * frame_bytes)
+                    factor = volume / 100.0
+                    scaled_slices = []
+                    for offset in range(0, len(frames), slice_bytes):
+                        scaled_slices.append(audioop.mul(frames[offset:offset + slice_bytes], params.sampwidth, factor))
+                        time.sleep(0)
+                    frames = b''.join(scaled_slices)
                 except audioop.error as ex:
                     # Bad sample width or odd-length buffer. Play it unscaled rather
                     # than dropping the line entirely - too loud beats silent.
@@ -615,44 +636,90 @@ class Broca(threading.Thread):
                 CONFIG.remote_audio_port,
             )
         
-        pya_stream = None
+        player = None
 
         if not remote_audio_enabled:
-            # Use mock hardware in testing mode
+            from christine.alsa_player import ContinuousPlayer, convert_to_pcm16_mono
+
+            pcm_factory = None
             if CONFIG.testing_mode:
-                from christine.mock_hardware import PyAudio, paContinue
-                log.broca_main.info("Using mock PyAudio for testing")
-            else:
-                from pyaudio import PyAudio, paContinue
+                from christine.mock_hardware import MockPCM
+                pcm_factory = lambda: MockPCM(rate=44100)  # pylint: disable=unnecessary-lambda-assignment
+                log.broca_shuttlecraft.info("Using mock PCM for testing")
 
-            # The current wav file buffer thing
-            # The pump is primed using some default sound.
-            wav_data = wave.open("sounds/beep.wav")
+            player = ContinuousPlayer(
+                device=CONFIG.audio_device,
+                rate=44100,
+                period_frames=CONFIG.audio_period_frames,
+                periods=CONFIG.audio_periods,
+                silence_dither_lsb=CONFIG.audio_silence_dither_lsb,
+                pcm_factory=pcm_factory,
+                logger=log.broca_shuttlecraft,
+            )
+            player.start()
+            log.broca_shuttlecraft.info(
+                "Continuous playback started on %s (%s x %s frames = %.0f ms buffer, dither %s LSB)",
+                CONFIG.audio_device, CONFIG.audio_periods, CONFIG.audio_period_frames,
+                player.buffer_seconds * 1000, CONFIG.audio_silence_dither_lsb,
+            )
 
-            # # Start fucking alsa
-            # # Oh, alsa died of 64bititis
-            # device = alsaaudio.PCM(
-            #     channels=1,
-            #     rate=rate,
-            #     format=alsaaudio.PCM_FORMAT_S16_LE,
-            #     periodsize=periodsize,
-            # )
+        # Messages that arrive on the pipe while a sound is playing and aren't
+        # stop/selfdestruct. The starship replies to every "idle" we send, and we
+        # send one each loop, so a second playwav can already be in flight while
+        # the first is still playing. They're replayed in order by the main loop.
+        backlog = []
 
-            # # init the mixer thing
-            # mixer = alsaaudio.Mixer(control="PCM")
+        def play_and_wait(wav_reader):
+            """Play a wave reader to the end on the continuous stream, while still
+            listening on the pipe so stop_audio / selfdestruct take effect NOW
+            rather than after the sound ends (they were silently queued behind the
+            old blocking wait). Returns True if it was interrupted."""
 
-            # Start up some pyaudio
-            pya = PyAudio()
+            frames = wav_reader.readframes(wav_reader.getnframes())
+            params = (wav_reader.getsampwidth(), wav_reader.getnchannels(), wav_reader.getframerate())
+            wav_reader.close()
 
-            # This will feed new wav data into pyaudio
-            def wav_data_feeder(in_data, frame_count, time_info, status): # pylint: disable=unused-argument
-                return (wav_data.readframes(frame_count), paContinue)
+            if params != (2, 1, 44100):
+                log.broca_shuttlecraft.debug("Converting wav %s to 16-bit mono 44100", params)
+            pcm_bytes = convert_to_pcm16_mono(frames, params[0], params[1], params[2], 44100)
 
-            # The pyaudio stream is instantiated
-            pya_stream = pya.open(format=8, channels=1, rate=44100, output=True, stream_callback=wav_data_feeder)
+            duration = player.play(pcm_bytes)
+            deadline = time.monotonic() + duration + player.buffer_seconds + 5.0
+            interrupted = False
+
+            while not player.wait(0.05):
+
+                while to_starship.poll():
+                    msg = to_starship.recv()
+                    if msg["action"] == "stop_audio":
+                        log.broca_shuttlecraft.info("STOP AUDIO - Interruption detected")
+                        player.stop()
+                        interrupted = True
+                    elif msg["action"] == "selfdestruct":
+                        log.broca_shuttlecraft.info("Shuttlecraft self destruct activated.")
+                        player.close()
+                        sys.exit()
+                    else:
+                        backlog.append(msg)
+
+                if time.monotonic() > deadline:
+                    log.broca_shuttlecraft.error("Playback overran its deadline, giving up on this sound")
+                    player.stop()
+                    break
+
+            if not player.writer_alive:
+                log.broca_shuttlecraft.error("Audio writer is dead - sound %s was not fully played", params)
+
+            # The last chunk has been handed to ALSA, but it takes buffer_seconds for
+            # it to actually leave the speaker. Wernicke must stay muted until then.
+            time.sleep(player.buffer_seconds)
+
+            if interrupted:
+                to_starship.send({"action": "pause_wernicke_end"})
+
+            return interrupted
 
         # keep track of the last volume that was set, to avoid all the amixer forking
-        # I miss pyalsaaudio
         last_volume = 100
 
         # Tracks how long the speaker has been silent. The breathing loop uses this
@@ -678,10 +745,10 @@ class Broca(threading.Thread):
             seconds_idle += 0.25
 
             # check the queue for anything new and pop one out
-            if to_starship.poll():
+            if backlog or to_starship.poll():
 
                 # if there was some communication in the pipe, probably is the next sound to play
-                comms = to_starship.recv()
+                comms = backlog.pop(0) if backlog else to_starship.recv()
                 log.broca_shuttlecraft.debug("Shuttlecraft received: %s", comms)
 
                 # graceful shutdown
@@ -692,9 +759,10 @@ class Broca(threading.Thread):
                     sys.exit()
 
                 elif comms["action"] == "stop_audio":
-                    
-                    # IMMEDIATE AUDIO STOP for interruptions
-                    # Stop the current stream immediately to prevent feedback
+
+                    # Nothing is playing if we're here (play_and_wait handles stop_audio
+                    # during playback), so there's nothing to interrupt locally. The
+                    # remote sink may still be mid-sound though.
                     if remote_audio_enabled:
                         try:
                             requests.post(remote_stop_url, timeout=min(2.0, remote_audio_timeout))
@@ -702,11 +770,6 @@ class Broca(threading.Thread):
                             log.broca_shuttlecraft.warning("Remote stop request failed: %s", ex)
 
                         # Signal back that audio stop was requested
-                        to_starship.send({"action": "pause_wernicke_end"})
-                    elif pya_stream.is_active():
-                        log.broca_shuttlecraft.info("STOP AUDIO - Interruption detected")
-                        pya_stream.stop_stream()
-                        # Signal back that audio has been stopped
                         to_starship.send({"action": "pause_wernicke_end"})
 
                 elif comms["action"] == "playwav":
@@ -754,13 +817,9 @@ class Broca(threading.Thread):
                         except Exception as ex:
                             log.broca_shuttlecraft.exception("Remote playback failed for %s: %s", comms["wavfile"], ex)
                     else:
-                        pya_stream.stop_stream()
-                        wav_data = open_wav_at_volume(comms["wavfile"], comms["vol"])
-                        pya_stream.start_stream()
-
-                        # wait until the stream flips to not active which means the sound is done
-                        while pya_stream.is_active():
-                            time.sleep(0.2)
+                        # The stream is never stopped: the sound is handed to the
+                        # continuous writer and play_and_wait blocks until it's done.
+                        play_and_wait(open_wav_at_volume(comms["wavfile"], comms["vol"]))
 
                     # DIRECT WERNICKE COORDINATION - SHARED MEMORY
                     # if we paused wernicke, clear shared memory flag now
@@ -818,13 +877,7 @@ class Broca(threading.Thread):
                             except Exception as ex:
                                 log.broca_shuttlecraft.warning("Remote breathing playback failed: %s", ex)
                         else:
-                            pya_stream.stop_stream()
-                            wav_data = open_wav_at_volume(breath.file_path, breath_volume)
-                            pya_stream.start_stream()
-
-                            # wait until the stream flips to not active which means the sound is done
-                            while pya_stream.is_active():
-                                time.sleep(0.25)
+                            play_and_wait(open_wav_at_volume(breath.file_path, breath_volume))
 
                         log.broca_shuttlecraft.debug("Breathing END")
                         seconds_idle = 0.0

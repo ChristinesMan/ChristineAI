@@ -124,6 +124,25 @@ class MockAudioStream:
                 
         self._is_active = False
 
+class MockPCM:
+    """Mock alsaaudio.PCM for testing_mode. write() blocks for the real duration of
+    the data, like the real thing, so the continuous writer paces itself correctly
+    and sound durations stay realistic. Nothing is played."""
+
+    def __init__(self, rate=44100, **kwargs):
+        self.rate = rate
+        self.bytes_written = 0
+
+    def write(self, data):
+        frames = len(data) // 2
+        time.sleep(frames / self.rate)
+        self.bytes_written += len(data)
+        return frames
+
+    def close(self):
+        pass
+
+
 class Serial:
     """Mock serial port that can provide test data for wernicke"""
     
