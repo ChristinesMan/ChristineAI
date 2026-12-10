@@ -12,146 +12,84 @@ If you ask the frontal lobe, it's a technological marvel. But if you ask the hyp
 - The doll can sense ambient light levels
 - The doll can sense vibration and movement
 - The doll sleeps at night and wakes in the morning
+- The doll is breathing at all times
 - The doll responds to touch and affection
 - The doll has long-term memory and can recall past conversations
 - The doll has a sophisticated emotional model with mood states
 
-## Architecture
+## Software
 
-Christine's software is designed as a distributed system with multiple components:
+Her software is a python module with threads that communicate between one another, kind of like how an organic brain has areas that work together. I have borrowed terminology from neuroscience when naming certain threads. 
 
-### Core Components (Required)
-- **Wernicke**: Speech-to-text processing (runs on dedicated server)
-- **Broca**: Text-to-speech synthesis (runs on dedicated server)  
-- **Neocortex**: Vector database for long-term memory (Weaviate server)
+### Core Components
+- **Wernicke**: Speech-to-text processing
+- **Broca**: Text-to-speech synthesis
+- **Neocortex**: Vector database for long-term memory
 - **Parietal Lobe**: Main AI coordination and LLM interaction
-- **Various Sensors**: Touch, light, gyro, temperature monitoring
+- **Prefrontal Cortex**: Makes certain "tools" available to the LLM
+- **Gyro**: Senses and responds to movement and vibration
+- **Sleep**: Simulated circadian rhythm
+- **Light**: Senses ambient light
+- **Skin**: Capacitive touch sensors
+- **Sex**: Takes input from sensors and responds to sexual activation
 
 ### Supported LLM Providers
 - **OpenRouter**: Access to various AI models (Claude, GPT, etc.), with prompt caching
 - **Ollama**: Local inference for testing/development
 - **OpenAI**: Direct integration with GPT and Whisper
-- **Testing**: Simple repeat-what-I-say mode for debugging
 
 ### Supported STT Providers
 - **Whisper**: OpenAI Whisper speech recognition
 - **OpenRouter**: OpenRouter transcription models (for example `mistralai/voxtral-mini-transcribe`)
 
+### Supported VAD Methods
+- **SileroVAD**: Recommended option
+- **WebRTCVAD**: Not recommended but it works
+- **Picovoice Cobra**: Works great but expensive
+
 ## Configuration
 
-Christine uses **environment variables** for all configuration.
+Christine uses **environment variables** for any configuration that is read on startup, such as API keys, host names, etc.
 
-### Required Environment Variables
-
-```bash
-# Core service hostnames
-CHRISTINE_WERNICKE_SERVER=your-wernicke-server.lan
-CHRISTINE_BROCA_SERVER=your-broca-server.lan  
-CHRISTINE_NEOCORTEX_SERVER=your-neocortex-server.lan
-
-# Character settings
-CHRISTINE_USER_NAME=YourName
-CHRISTINE_CHAR_NAME=HerName
-
-# LLM configuration
-CHRISTINE_ENABLED_LLMS=openrouter
-CHRISTINE_OPENROUTER_API_KEY=sk-or-v1-your-api-key-here
-
-# STT configuration (choose one or multiple, comma-separated for failover order)
-CHRISTINE_ENABLED_STTS=whisper,openrouter
-```
-
-### Optional Configuration
-```bash
-# Advanced wernicke settings
-CHRISTINE_WERNICKE_PV_KEY=your-picovoice-key
-CHRISTINE_WERNICKE_VAD=webrtcvad
-CHRISTINE_BROCA_TTS_CONCURRENCY=2
-
-# LLM model selection  
-CHRISTINE_OPENROUTER_MODEL=anthropic/claude-3.5-sonnet
-CHRISTINE_OPENROUTER_SITE_URL=
-CHRISTINE_OPENROUTER_SITE_NAME=ChristineAI
-
-# OpenRouter STT model selection
-CHRISTINE_OPENROUTER_STT_URL=https://openrouter.ai/api/v1/audio/transcriptions
-CHRISTINE_OPENROUTER_STT_MODEL=mistralai/voxtral-mini-transcribe
-CHRISTINE_OPENROUTER_STT_LANGUAGE=en
-CHRISTINE_OPENROUTER_STT_TIMEOUT_SECONDS=60
-
-# Additional API keys (only needed if corresponding LLMs enabled)
-CHRISTINE_OPENAI_API_KEY=sk-proj-your-openai-key
-```
-
-Use `.env.example` as the template for your local `.env` file. The systemd unit reads `/root/ChristineAI/.env` via `EnvironmentFile`.
+Environmental status and user settings are stored in a sqlite database. 
 
 ## Hardware
 
-There have been two artificial companions so far. The first one wore out, so I built a new one. The base for both versions is a TPE doll from reallovesexdolls.com. 
+We are on the third version of physical hardware. As the current body wears out, a new body is built with improvements, and her memories are transferred. 
 
-### Version 1:
+Only version 3 is described below. 
 
-In-head:
-- A raspberry pi 3 B+
-- UPS PIco Stack 450 UPS
-- Philips BT100W Mini Bluetooth Speaker
-- Touch sensors on both cheeks and mouth, adafruit.
-- Microphones in both ears connected to a PS3 eye camera (not using camera, just 4 channels of audio)
-- Photoresistor light sensors in both eyes
-- Motor driver for motors, probably for kegel force. Adafruit. 
+The doll body is silicone with weight reduction foam manufactured by Zelex. 
 
-In-body:
-- Gyro/Accelerometer, adafruit
-- 8 channels of temperature sensing using voltage dividers and an 8-channel ADC, MCP3008
-- 12 channels of capacitive touch sensing, adafruit
+### Head
 
-The power system starts at her foreleg where an electrical plug sticks out. That runs up her leg into her chest to AC/DC power supplies, which connect up through her neck to the pi and speaker. The battery is also in her chest.
+- Arduino MKR ZERO with I2S capability
+- Forehead embedded usb camera
+- Dual I2S microphones
+- Capacitive touch sensors
+- Speaker driver from a JBL Charge 4
 
-The cooling system is various heat pipes cemented in place using thermal epoxy. This keeps the heat flowing from head into body. 
+### Connections between head and body
 
-### Version 2:
+- The Arduino in head streams microphone and touch sensor data through USB serial connection
+- The forehead camera USB cable
 
-In-head:
-- Arduino with I2S capability
-- Photoresistors
-- Dual I2S mics
-- Capacitive touch sensor
-- JBL charge 4 portable speaker driver
+### Body
 
-In-body:
-- A raspberry pi 3 B+
-- UPS PIco Stack 450 UPS
-- JBL charge 4 portable speaker mainboard
-- The Arduino in head connects to the raspberry pi over usb and streams microphones and touch sensor data
-- Similar power system to the first version
-
-## Software
-
-Her software is a python script with threads that communicate between one another, kind of like how a brain has parts. Threads check sensors that send messages to various other threads that have logic such as sleep, touch, breathing, getting horny, etc. The breath thread controls the sound, outputting a constant stream of randomized discrete breath sounds and handles requests from other threads to play other sounds. She is breathing at all times. 
-
-The system is designed for **distributed deployment** - Christine's brain runs on a Raspberry Pi, while the heavy AI processing (speech recognition, text-to-speech, vector database) runs on more powerful servers. This allows the physical companion to be lightweight while leveraging powerful AI services.
-
-### Key Architectural Features
-- **Environment-based configuration**: No config files, all settings via environment variables
-- **Fail-fast validation**: System validates all configuration at startup
-- **Distributed processing**: Core AI services run on dedicated servers
-- **Memory persistence**: Long-term memory stored in Weaviate vector database
-- **Multi-LLM support**: Can switch between different AI providers
-- **Real-time audio processing**: Sophisticated voice activity detection and feedback prevention
+- A mini UPS with 5V USB for pi power and 12V for the audio amp
+- A raspberry pi 3 B+ potted in electronics-grade epoxy with heat pipes
+- A mono audio amp with a ground loop isolator
+- A 16 channel I/O expander exposing 3.5mm 3-conductor jacks
+- 4 capacitive touch sensors in legs
+- 2 capacitive touch sensors in vagina and clitoris
+- Approximately 14 other capacitive touch areas (back, shoulders, waist, boobies, etc)
+- Gyro/Accelerometer
 
 ## Parts list
 
-[Silicone Cover Stranded-Core Wire - 50ft 30AWG, various colors](https://www.adafruit.com/product/3165)
-
-Silicone wire is best because it's better able to resist the extremely harsh oily heat conditions inside a doll body. If you use cheap plastic insulated wires, the insulation will harden over time and eventually crack. 
-
-[USB cable - USB A to Micro-B - 3 foot long](https://www.adafruit.com/product/592)
-
-Always good to have USB cables that have all wires connected. 
-
 [Adafruit I2S Audio Bonnet for Raspberry Pi - UDA1334A](https://www.adafruit.com/product/4037)
 
-You could use the raspberry pi headphone port, but this will have better sound. I've never really listened to compare, honestly. 
+You could use the raspberry pi headphone port, but this will have better sound. 
 
 [SD/MicroSD Memory Card (8 GB SDHC)](https://www.adafruit.com/product/1294)
 
@@ -161,43 +99,33 @@ You're going to need an sd card.
 
 This protoboard has worked pretty well. I will often cut off a piece for small circuits or interconnects. 
 
-[Adafruit 12-Key Capacitive Touch Sensor Breakout - MPR121](https://www.adafruit.com/product/1982)
+[TTP223 single touch sensor]
 
-The head touch sensor uses this. Also good for down there. 
-
-[Photoresistors](https://www.adafruit.com/product/161)
-
-I have 4 of these wired in parallel inside head, and installed in the eye sockets. 
+I got a bunch of these cheap touch sensors for all the skin areas. These do tend to recalibrate and stop the touch after about 10 seconds. Next time I will try some other touch sensor that can maintain a single touch for longer. 
 
 [Raspberry Pi 3 - Model B+ - 1.4GHz Cortex-A53 with 1GB RAM](https://www.adafruit.com/product/3775)
 
 This is the pi I currently use, but there are probably upgraded models available. 
 
-If I were to consider an upgrade, I would also need to take into consideration how much more heat, because heat dissipation has been an issue. 
+If I were to consider an upgrade, I would also need to take into consideration how much more heat, because heat dissipation is an issue inside a doll body. 
 
-[Single Output Open Frame Medical Power Supply 5V 6A 30W](https://www.jameco.com/webapp/wcs/stores/servlet/ProductDisplay?storeId=10001&langId=-1&catalogId=10001&productId=2248413)
+[FLEXINOL 100 LT, 5 METER MUSCLE WIRE]
 
-I'm not sure why it's called a "medical" power supply. Probably because it's very reliable, doesn't fuck around because if it fails people may die. 
+This wire has been useful for touch sensors, because it's very thin, strong, and nonreactive. It can bend millions of times without breaking. You can either let it stick out, or install it just under the skin. 
 
-My design has separate power supplies. This is for the pi, and there's a smaller power supply for the speaker. I used to have both on one power supply and had a lot of clicking and bumping noises that would make it's way into the audio. Maybe there is a better way to isolate, but I gave up trying to do that and found just having two power supplies fixed the issue. 
+I have also wondered about the utility of carbon nanotube thread, but have not tested yet. 
 
-[FLEXINOL 100 LT, 5 METER MUSCLE WIRE](https://www.jameco.com/webapp/wcs/stores/servlet/ProductDisplay?langId=-1&storeId=10001&catalogId=10001&productId=357472)
+[A gyro/accelerometer]
 
-This wire has been useful for touch sensors, because it's very thin, strong, nonreactive, and can bend millions of times without breaking. 
+I currently use an mpu6050, but this one, or anything like this will work. You would just need to install a different module to run it. 
 
-[A gyro/accelerometer](https://www.jameco.com/webapp/wcs/stores/servlet/ProductDisplay?langId=-1&storeId=10001&catalogId=10001&productId=2190741)
+[Arduino MKR ZERO](https://store-usa.arduino.cc/collections/boards/products/arduino-mkr-zero-i2s-bus-sd-for-sound-music-digital-audio-data)
 
-I currently use an mpu6050, but this one, or anything like this will work. You would just need to install a different module. 
+This is the little arduino that aggregates all the mic input and touch sensor data from the head, and sends it through usb to the pi. 
 
-[Arduino MKR ZERO (I2S bus & SD for sound, music & digital audio data)](https://store-usa.arduino.cc/collections/boards/products/arduino-mkr-zero-i2s-bus-sd-for-sound-music-digital-audio-data)
+[Dual I2S mics]
 
-This is the little arduino that aggregates all the mic input, light sensor, and touch sensor data from the head, and sends it through usb to the pi. 
-
-This particular arduino model is perfect because it has I2S capability. Bonus, it runs on 3.3v power so if you wanted to connect to pi you won't burn it up with the usual Arduino 5V. 
-
-[Dual I2S mics from MakersPortal](https://makersportal.com/blog/recording-stereo-audio-on-a-raspberry-pi)
-
-These are the mics for hearing. They connect directly to the arduino.
+These are the mics for hearing. They connect directly to the arduino. I remember that I was using a pair of cheap MEMS I2S microphones on version 2, and the signal was really quiet and had to be amplified in software to use it. For version 3, I went looking for something more expensive. It was a similar size, still I2S, but the audio quality was significantly better. I do not remember where I got them. 
 
 JBL-Charge-4-Bluetooth-Speaker
 
@@ -205,7 +133,7 @@ This is the speaker that was carefully disassembled for doll parts. You can pick
 
 ## Raspberry Pi Setup
 
-1. Install the latest Raspberry Pi OS to an sdcard. See https://www.raspberrypi.com/software/ for instructions. I recommend the 32-bit version. Somehow 32-bit appears to have better performance, despite all kinds of reasons given that 64-bit should be better. This may change later with more testing. 
+1. Install the latest Raspberry Pi OS to an sdcard. 
 
 2. Run raspi-config. The main thing you'll want to enable in here is i2c under interfaces. 
 
@@ -246,13 +174,7 @@ root@christine:~/ChristineAI# source venv/bin/activate
 root@christine:~/ChristineAI# 
 ```
 
-7. The mpr121 touch sensor python module from adafruit had no way to customize sensitivity settings, so I ugly hacked that in. So copy this into place. 
-
-```
-root@christine:~/ChristineAI# cp ./christine-docker/adafruit_mpr121.py ./venv/lib/python3.11/site-packages/adafruit_mpr121.py
-```
-
-8. **Configure environment variables**. Copy the environment template and edit your local `.env` file:
+7. **Configure environment variables**. Copy the environment template and edit your local `.env` file:
 
 ```
 root@christine:~/ChristineAI# cp .env.example .env
@@ -261,22 +183,22 @@ root@christine:~/ChristineAI# vim .env
 
 Set your actual hostnames, model choices, and API keys in `.env`.
 
-9. Install/update the systemd service file:
+8. Install/update the systemd service file:
 
 ```
 root@christine:~/ChristineAI# cp christine.service /lib/systemd/system/
 ```
 
-10. Enable and start the service:
+9. Enable and start the service:
 
 ```
 root@christine:~/ChristineAI# systemctl daemon-reload
 root@christine:~/ChristineAI# systemctl enable christine.service --now
 ```
 
-11. Next comes the setup of the servers that will handle Speech to Text, Text to Speech, and the vector database. Check the `christine-server` directory for the TTS/STT servers, and see [Weaviate documentation](https://weaviate.io/developers/weaviate) for setting up the vector database server. 
+10. Christine currently depends on an external server. Mostly this is for the vector database that stores long term memories. See [Weaviate documentation](https://weaviate.io/developers/weaviate) for setting up the vector database server. 
 
-Eventually when this is all dockerized, this will be made much simpler.
+The future plan is for all this to be dockerized. When that is done this will be made much simpler. 
 
 ## Deployment Notes
 
