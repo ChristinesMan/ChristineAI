@@ -73,6 +73,7 @@ The doll body is silicone with weight reduction foam manufactured by Zelex.
 
 - The Arduino in head streams microphone and touch sensor data through USB serial connection
 - The forehead camera USB cable
+- Two wires for the speaker
 
 ### Body
 
